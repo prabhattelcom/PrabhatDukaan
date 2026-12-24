@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prabhat Dukaan Business & Trust Admin</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <style>
@@ -60,6 +61,18 @@ img{max-width:130px;max-height:130px;display:block;margin:8px}
 <input id="pname" placeholder="सामान का नाम"><div class="row"><input id="pcategory" placeholder="कैटेगरी"><input id="punit" placeholder="पैक / यूनिट (जैसे 1 पीस, 500g)"></div><div class="row"><input id="mrp" type="number" placeholder="MRP"><input id="price" type="number" placeholder="बिक्री मूल्य"><input id="stock" type="number" placeholder="स्टॉक"></div>
 <textarea id="desc" placeholder="सामान की जानकारी"></textarea><p>Gallery से फोटो चुनें</p><input id="photo" type="file" accept="image/*"><img id="preview" class="hidden">
 <button class="green" onclick="saveProduct()">सामान सेव करें</button><p id="productMsg"></p></div>
+<div class="card" id="purchaseScanCard">
+<h3>📷 खरीद बिल स्कैन करके Bulk में सामान जोड़ें</h3>
+<p class="small">बिल की साफ फोटो लें। OCR आइटम पढ़ेगा; सेव करने से पहले नाम, खरीद रेट और मात्रा जरूर जाँचें।</p>
+<label>बिल फोटो चुनें / कैमरा खोलें</label><input id="purchaseBillPhoto" type="file" accept="image/*" capture="environment">
+<img id="purchaseBillPreview" class="hidden" style="max-width:100%;max-height:260px;object-fit:contain" alt="खरीद बिल फोटो">
+<div class="row"><label>बिक्री में कितना % जोड़ना है<input id="purchaseMarkup" type="number" min="0" max="500" step="0.1" value="5"></label><label>सप्लायर का नाम (वैकल्पिक)<input id="purchaseSupplier" placeholder="Supplier name"></label></div>
+<button class="green" id="scanPurchaseBtn" onclick="scanPurchaseBill()">बिल स्कैन करें</button>
+<button onclick="addPurchaseRow()">+ आइटम खुद जोड़ें</button><p id="purchaseScanMsg"></p>
+<div id="purchaseRows"></div>
+<div class="stat" id="purchaseTotals">आइटम: 0 | कुल खरीद: ₹0.00</div>
+<button class="green" id="savePurchaseBtn" onclick="saveScannedPurchaseItems()">जाँचकर सभी सामान स्टॉक में जोड़ें</button>
+</div>
 <div class="card"><h3>प्रोडक्ट सूची</h3><div id="productList"></div></div>
 </section>
 <section id="ordersSection" class="hidden">
@@ -124,6 +137,101 @@ async function deleteTrustEvent(id){if(!confirm("यह इवेंट हट�
 async function saveBanner(){try{const file=document.getElementById("bannerImageFile").files[0];const image_url=await uploadAdminImage(file,"promo-banners");const row={title:document.getElementById("bannerTitle").value.trim(),image_url,target_url:document.getElementById("bannerLink").value.trim()||null};if(!row.title||!row.image_url)throw Error("शीर्षक और बैनर फोटो चुनना जरूरी है");const {error}=await db.from("promo_banners").insert(row);if(error)throw error;message("bannerMsg","बैनर फोटो सहित सेव हो गया");["bannerTitle","bannerImageFile","bannerLink"].forEach(id=>document.getElementById(id).value="");document.getElementById("bannerImagePreview").classList.add("hidden");loadTrust()}catch(e){message("bannerMsg","समस्या: "+e.message)}}
 async function savePaymentSettings(){try{const file=document.getElementById("qrFile").files[0];let qr_image_url=null;if(file){message("settingsMsg","QR फोटो अपलोड हो रही है...");qr_image_url=await uploadAdminImage(file,"payment-qr")}else{const {data:oldData,error:oldError}=await db.from("store_payment_settings").select("qr_image_url").eq("id",1).maybeSingle();if(oldError)throw oldError;qr_image_url=oldData?.qr_image_url||null}const row={id:1,upi_id:document.getElementById("upiId").value.trim(),payee_name:document.getElementById("payeeName").value.trim(),qr_image_url,instructions:document.getElementById("payInstructions").value.trim()};const {error}=await db.from("store_payment_settings").upsert(row);if(error)throw error;message("settingsMsg","पेमेंट सेटिंग और QR फोटो सेव हो गई");document.getElementById("qrFile").value="";document.getElementById("qrPreview").classList.add("hidden")}catch(e){message("settingsMsg","समस्या: "+e.message)}}
 async function loadPaymentSettings(){try{const {data,error}=await db.from("store_payment_settings").select("*").eq("id",1).maybeSingle();if(error)throw error;if(data){document.getElementById("upiId").value=data.upi_id||"";document.getElementById("payeeName").value=data.payee_name||"";if(data.qr_image_url){document.getElementById("qrPreview").src=data.qr_image_url;document.getElementById("qrPreview").classList.remove("hidden");}document.getElementById("payInstructions").value=data.instructions||""}}catch(e){message("settingsMsg","सेटिंग लोड: "+e.message)}}
+
+function purchaseMoney(v){return "₹"+(Number(v||0)).toFixed(2)}
+function addPurchaseRow(row={}) {
+ const id="pr_"+Math.random().toString(36).slice(2);
+ const box=document.createElement("div");box.className="item";box.dataset.purchaseRow="1";box.dataset.rowId=id;
+ box.innerHTML='<b>आइटम</b><button class="red" type="button" onclick="this.closest(\'[data-purchase-row]\').remove();updatePurchaseTotals()">हटाएँ</button>'+
+ '<input data-field="name" placeholder="प्रोडक्ट का नाम" value="">'+
+ '<div class="row"><label>खरीद रेट ₹<input data-field="rate" type="number" min="0" step="0.01"></label><label>मात्रा<input data-field="qty" type="number" min="0.01" step="0.01" value="1"></label><label>MRP ₹<input data-field="mrp" type="number" min="0" step="0.01" value="0"></label></div>'+
+ '<input data-field="category" placeholder="कैटेगरी (वैकल्पिक)">'+
+ '<p class="small" data-field="sellPreview">बिक्री रेट: ₹0.00</p>';
+ const root=document.getElementById("purchaseRows");root.appendChild(box);
+ for(const key of ["name","rate","qty","mrp","category"]) {const el=box.querySelector('[data-field="'+key+'"]');if(el&&row[key]!==undefined)el.value=row[key];}
+ box.querySelectorAll("input").forEach(el=>el.addEventListener("input",updatePurchaseTotals));
+ updatePurchaseTotals();
+}
+function updatePurchaseTotals(){
+ const markup=Number(document.getElementById("purchaseMarkup")?.value||5);
+ let total=0,count=0;
+ document.querySelectorAll("#purchaseRows [data-purchase-row]").forEach(box=>{
+  const rate=Number(box.querySelector('[data-field="rate"]').value||0);
+  const qty=Number(box.querySelector('[data-field="qty"]').value||0);
+  total+=rate*qty;count++;
+  box.querySelector('[data-field="sellPreview"]').textContent="बिक्री रेट ("+markup+"% जोड़कर): "+purchaseMoney(rate*(1+markup/100));
+ });
+ document.getElementById("purchaseTotals").textContent="आइटम: "+count+" | कुल खरीद: "+purchaseMoney(total);
+}
+document.getElementById("purchaseMarkup")?.addEventListener("input",updatePurchaseTotals);
+document.getElementById("purchaseBillPhoto")?.addEventListener("change",e=>{
+ const f=e.target.files?.[0],img=document.getElementById("purchaseBillPreview");
+ if(!f){img.classList.add("hidden");return;}
+ img.src=URL.createObjectURL(f);img.classList.remove("hidden");
+});
+function parsePurchaseOcr(text){
+ const ignored=/^(subtotal|grand total|total|tax|cgst|sgst|igst|gst|round off|discount|invoice|bill no|date|amount|qty|quantity|rate|description|hsn|sac|page)\b/i;
+ return text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).flatMap(line=>{
+  if(ignored.test(line))return [];
+  const m=line.match(/(?:₹|rs\.?\s*)?([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$/i);
+  if(!m)return [];
+  const rate=Number(m[1].replace(/,/g,""));
+  const name=line.slice(0,m.index).replace(/[|*#]+/g," ").replace(/\s+/g," ").trim();
+  if(!name||name.length<2||!Number.isFinite(rate)||rate<=0)return [];
+  return [{name,rate,qty:1,mrp:0,category:""}];
+ });
+}
+async function scanPurchaseBill(){
+ const file=document.getElementById("purchaseBillPhoto").files?.[0];
+ if(!file){message("purchaseScanMsg","पहले बिल की फोटो चुनें।");return;}
+ if(!window.Tesseract){message("purchaseScanMsg","OCR लाइब्रेरी लोड नहीं हुई। इंटरनेट जाँचें।");return;}
+ const btn=document.getElementById("scanPurchaseBtn");btn.disabled=true;
+ message("purchaseScanMsg","बिल पढ़ा जा रहा है…");
+ let worker;
+ try{
+  worker=await Tesseract.createWorker("eng",1,{logger:m=>{if(m.status==="recognizing text")message("purchaseScanMsg","स्कैन हो रहा है: "+Math.round((m.progress||0)*100)+"%");}});
+  const result=await worker.recognize(file);
+  const found=parsePurchaseOcr(result.data.text||"");
+  document.getElementById("purchaseRows").innerHTML="";
+  found.forEach(row=>addPurchaseRow(row));
+  message("purchaseScanMsg",found.length+" संभावित आइटम मिले। नाम और खरीद रेट जाँचें; गलत पढ़े गए मान खुद सुधारें।");
+  if(!found.length)message("purchaseScanMsg","आइटम अपने आप नहीं मिले। '+ आइटम खुद जोड़ें' से विवरण भरें।");
+ }catch(e){message("purchaseScanMsg","स्कैन नहीं हुआ: "+e.message);}
+ finally{if(worker)await worker.terminate();btn.disabled=false;}
+}
+async function saveScannedPurchaseItems(){
+ const rows=[...document.querySelectorAll("#purchaseRows [data-purchase-row]")].map(box=>({
+  name:box.querySelector('[data-field="name"]').value.trim(),
+  rate:Number(box.querySelector('[data-field="rate"]').value||0),
+  qty:Number(box.querySelector('[data-field="qty"]').value||0),
+  mrp:Number(box.querySelector('[data-field="mrp"]').value||0),
+  category:box.querySelector('[data-field="category"]').value.trim()
+ })).filter(x=>x.name&&x.rate>0&&x.qty>0);
+ if(!rows.length){message("purchaseScanMsg","कम से कम एक आइटम का नाम, खरीद रेट और मात्रा भरें।");return;}
+ const markup=Number(document.getElementById("purchaseMarkup").value||5);
+ if(!Number.isFinite(markup)||markup<0||markup>500){message("purchaseScanMsg","Markup 0 से 500 के बीच रखें।");return;}
+ const btn=document.getElementById("savePurchaseBtn");btn.disabled=true;
+ try{
+  const {data:existing,error}=await db.from("products").select("id,name,stock");
+  if(error)throw error;
+  let saved=0;
+  for(const row of rows){
+   const match=(existing||[]).find(p=>String(p.name||"").trim().toLowerCase()===row.name.toLowerCase());
+   const values={purchase_rate:row.rate,markup_percent:markup,selling_price:Math.round(row.rate*(1+markup/100)*100)/100,mrp:row.mrp,stock:Number(match?.stock||0)+row.qty,active:true};
+   if(row.category)values.category=row.category;
+   let result;
+   if(match)result=await db.from("products").update(values).eq("id",match.id);
+   else result=await db.from("products").insert({name:row.name,description:"",unit:"",...values});
+   if(result.error)throw new Error(row.name+": "+result.error.message);
+   saved++;
+  }
+  message("purchaseScanMsg",saved+" आइटम सेव हुए। पुराने सामान का स्टॉक बढ़ा और नए सामान जोड़े गए।");
+  document.getElementById("purchaseRows").innerHTML="";document.getElementById("purchaseBillPhoto").value="";document.getElementById("purchaseBillPreview").classList.add("hidden");
+  updatePurchaseTotals();await loadProducts();
+ }catch(e){message("purchaseScanMsg","सेव करने में समस्या: "+e.message+" यदि purchase_rate/markup_percent कॉलम नहीं हैं तो database/purchase-scan-migration.sql चलाएँ।");}
+ finally{btn.disabled=false;}
+}
+
 checkSession();
 </script>
 </body>
